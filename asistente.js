@@ -173,7 +173,7 @@ const MIC='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="c
 document.head.append(el('style','',`
 #as-ab{position:fixed;right:calc(16px + env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));z-index:12;display:flex;align-items:center;gap:8px;min-height:54px;border-radius:27px;padding:8px 22px 8px 18px}
 body.as-on main{padding-bottom:100px}
-#as{position:fixed;z-index:18;right:16px;bottom:16px;width:min(420px,calc(100vw - 32px));height:min(680px,calc(100vh - 32px));height:min(680px,calc(100dvh - 32px));display:flex;flex-direction:column;background:var(--sheet);border:1px solid var(--edge);border-radius:28px;box-shadow:0 20px 60px rgba(30,16,8,.45);overflow:hidden}
+#as{position:fixed;z-index:18;right:16px;bottom:16px;width:min(420px,calc(100vw - 32px));height:min(680px,calc(100vh - 32px));height:min(680px,calc(100dvh - 32px));display:flex;flex-direction:column;background:var(--sheet);border:1px solid var(--edge);border-radius:28px;box-shadow:0 20px 60px rgba(10,24,20,.45);overflow:hidden}
 #as .cab{display:flex;align-items:center;gap:8px;padding:16px 16px 10px 20px}#as .cab h2{flex:1}
 #as-log{flex:1;overflow:auto;padding:6px 16px 12px;display:flex;flex-direction:column;gap:10px}#as-log p{margin:0}
 #as-log .yo,#as-log .ia{max-width:86%;padding:10px 14px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere}
