@@ -3,5 +3,6 @@
   "private": true,
   "type": "module",
   "engines": {"node": ">=24"},
-  "scripts": {"start": "node servidor/servidor.js", "test": "node --test servidor/prueba.test.js"}
+  "scripts": {"start": "node servidor/servidor.js", "actualizar": "node version.js",
+    "test": "node version.js --comprueba && node --test servidor/prueba.test.js"}
 }

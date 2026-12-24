@@ -120,7 +120,7 @@ const API={
     const b=await cuerpo(req),u=quien(req);if(!Array.isArray(b.ops)||b.ops.length>500)throw new Mal(400,'Petición no válida.');
     const antes=rev,malas=[];
     try{tx(()=>b.ops.forEach(o=>{if(opOk(o))aplica(o,u.id);else malas.push(o&&o.uid)}))}catch(e){rev=antes;throw e}
-    if(rev!==antes)avisa();return{rev,malas};
+    if(rev!==antes)avisa();const r=Math.max(0,Math.floor(+b.desde)||0);return{...(r>rev?{reinicia:true}:desde(r)),rol:u.rol,malas};
   },
   'GET /api/usuarios':async req=>{soloDuena(quien(req));return{usuarios:q("SELECT id,nombre,correo FROM usuarios WHERE rol<>'duena' ORDER BY nombre").all()}},
   'POST /api/usuarios':async req=>{
