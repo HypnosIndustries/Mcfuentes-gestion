@@ -14,4 +14,6 @@ Contabilidad (caja, cierres y costes): zona aparte con clave propia, que crea la
 
 Asistente: aparece solo si existe la variable `ANTHROPIC_API_KEY` (la clave va en Railway, nunca en el repositorio). Opcionales: `ASISTENTE_MODELO` (por defecto `claude-opus-5-6`) y `ASISTENTE_MAX_DIA` (llamadas al día entre todos, por defecto 300).
 
+Tiempos de espera: un servicio puede tener `fases` (`[{n,min,espera}]`), que se copian en cada cita; `duracion` es la suma. En una espera la clienta ocupa sitio, pero quien la atiende queda libre. `choque`, `huecos` y `mejores` (en `index.html`) son el único cálculo de horarios y los usa también el asistente.
+
 Pruebas: `npm ci && npm test`.

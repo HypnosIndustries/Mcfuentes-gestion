@@ -20,7 +20,7 @@ const pendiente=id=>{const c=de('citas',id,'ninguna cita');return c.estado==='co
 
 /* ---- consultas ---- */
 const cerrada=t=>{if(!M.contaAbierta())mal(t||'La contabilidad está cerrada. Para verla hay que abrir la pantalla Contabilidad con su clave.')};
-const fila=c=>({cita_id:c.id,fecha:c.fecha,hora:c.hora,minutos:num(c.duracion),cliente:c.clienteNombre,cliente_id:c.clienteId||'',servicio:c.servicioNombre,...(c.estado==='cobrada'&&!M.contaAbierta()?{}:{precio:num(c.precio)}),atiende:M.empName(c.empleadoId),estado:c.estado});
+const fila=c=>({cita_id:c.id,fecha:c.fecha,hora:c.hora,minutos:M.durDe(c),...(M.esperasDe(c).length?{persona_libre:M.esperasDe(c).map(x=>`de ${toHM(x.a)} a ${toHM(x.b)}`)}:{}),cliente:c.clienteNombre,cliente_id:c.clienteId||'',servicio:c.servicioNombre,...(c.estado==='cobrada'&&!M.contaAbierta()?{}:{precio:num(c.precio)}),atiende:M.empName(c.empleadoId),estado:c.estado});
 function distancia(a,b){let p=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=b.length;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]!==b[j-1]));p=q}return p[b.length]}
 function parecidos(nombre){
   const ps=llano(nombre).split(/\s+/).filter(Boolean);if(!ps.length)mal('Falta el nombre.');
@@ -32,12 +32,11 @@ const CONSULTAS={
   ver_agenda(e){const[a,b]=rango(e);if(addDays(a,31)<b)mal('Máximo 31 días.');
     const cs=list('citas').filter(c=>c.fecha>=a&&c.fecha<=b&&c.estado!=='anulada').sort((x,y)=>(x.fecha+x.hora).localeCompare(y.fecha+y.hora));
     return{total:cs.length,citas:cs.slice(0,150).map(fila)}},
-  buscar_huecos(e){const f=fecha(e.fecha),d=positivo(e.duracion,'la duración'),cs=M.citasDe(f),es=e.empleado_id?[de('empleados',e.empleado_id,'nadie del equipo')]:M.empActivos();
-    const ini=f<today()?mal('Ese día ya ha pasado.'):f===today()?Math.max(M.START,Math.ceil(toMin(nowHM())/15)*15):M.START;
-    return{horas_de_inicio_posibles:(es.length?es:[{id:'',nombre:'Sin asignar'}]).map(p=>{const r=[];let d0=null,u=0;
-      for(let m=ini;m+d<=M.END;m+=15){const choca=cs.filter(c=>toMin(c.hora)<m+d&&toMin(c.hora)+num(c.duracion)>m);
-        if(choca.length<M.MAXSIM&&!choca.some(c=>p.id&&c.empleadoId===p.id)){if(d0===null)d0=m;u=m}else if(d0!==null){r.push([d0,u]);d0=null}}
-      if(d0!==null)r.push([d0,u]);return{empleado_id:p.id,nombre:p.nombre,tramos:r.map(([x,y])=>x===y?toHM(x):`de ${toHM(x)} a ${toHM(y)}`)}})}},
+  buscar_huecos(e){const f=fecha(e.fecha),t=e.servicio_id?tiempos(de('servicios',e.servicio_id,'ningún servicio'),e):{duracion:positivo(e.duracion,'la duración')},eq=e.empleado_id?[de('empleados',e.empleado_id,'nadie del equipo')]:M.empActivos(),es=eq.length?eq:[{id:'',nombre:'Sin asignar'}];
+    if(f<today())mal('Ese día ya ha pasado.');const d={fecha:f,...t,...(e.hora?{hora:hora(e.hora)}:{})},hs=M.huecos(d,es.map(p=>p.id)),nom=id=>es.find(p=>p.id===id).nombre;
+    return{mejores:M.mejores(d,es.map(p=>p.id)).map(h=>({hora:h.hora,empleado_id:h.empleadoId,nombre:nom(h.empleadoId),...(h.con?{aprovecha_la_espera_de:h.con}:{})})),
+      horas_de_inicio_posibles:es.map(p=>{const r=[];hs.filter(h=>h.empleadoId===p.id).forEach(({m})=>{const u=r.at(-1);if(u&&m-u[1]<=15)u[1]=m;else r.push([m,m])});
+        return{empleado_id:p.id,nombre:p.nombre,tramos:r.map(([x,y])=>x===y?toHM(x):`de ${toHM(x)} a ${toHM(y)}`)}})}},
   buscar_clientes(e){const cs=parecidos(e.nombre);return{clientes:cs.map(c=>{const v=list('citas').filter(x=>x.clienteId===c.id&&x.estado==='cobrada').map(x=>x.fecha).sort();return{cliente_id:c.id,nombre:c.nombre,visitas:v.length,ultima_visita:v.at(-1)||'ninguna'}})}},
   resumen_caja(e){cerrada();const[a,b]=rango(e),mv=list('caja').filter(m=>m.fecha>=a&&m.fecha<=b),I=mv.filter(m=>m.tipo==='ingreso'),G=mv.filter(m=>m.tipo==='gasto');
     const suma=x=>red(x.reduce((s,m)=>s+num(m.importe),0)),por=(x,k)=>{const o={};x.forEach(m=>{const n=k(m)||'otros';o[n]=red((o[n]||0)+num(m.importe))});return o};
@@ -47,11 +46,20 @@ const CONSULTAS={
     M.abre(v,e.fecha&&fecha(e.fecha));if(c)M.clienteModal(c);return v==='caja'&&!M.contaAbierta()?{abierta:true,aviso:'La persona tiene que escribir la clave de contabilidad.'}:{abierta:true}},
 };
 
+/* duración y fases de una cita: las del servicio, o los minutos que diga la persona */
+function tiempos(s,e){
+  const fs=M.fasesServ(s).map(p=>({...p})),ms=e.minutos_fases;
+  if(ms!=null){if(!fs.length)mal('Ese servicio no tiene fases: usa duracion.');if(!Array.isArray(ms)||ms.length!==fs.length||!ms.every(n=>Number.isFinite(n)&&n>=0&&n<=600)||!(ms.reduce((a,b)=>a+b,0)>0))mal(`minutos_fases necesita ${fs.length} números, uno por fase: ${fs.map(p=>p.n).join(', ')}.`);fs.forEach((p,i)=>p.min=Math.round(ms[i]))}
+  else if(e.duracion!=null&&fs.length&&Math.round(num(e.duracion))!==M.total(fs))mal(`Ese servicio tiene fases (${fs.map(p=>p.n+' '+p.min+' min').join(', ')}). Pregunta cuál cambia y usa minutos_fases.`);
+  if(fs.length)return{fases:fs,duracion:M.total(fs)};
+  return{duracion:e.duracion==null?num(s.duracion)||30:Math.max(5,Math.round(positivo(e.duracion,'la duración')))};
+}
+const libre=d=>{const es=M.esperasDe(d);return es.length?` ${d.empleadoId?M.empName(d.empleadoId):'Quien atienda'} queda libre ${es.map(x=>`de ${toHM(x.a)} a ${toHM(x.b)}`).join(' y ')}.`:''};
+
 /* ---- cambios: cada uno comprueba y devuelve {texto, aviso, hacer}. Se vuelve a comprobar al confirmar. ---- */
 function hueco(d,e){
-  const a=toMin(d.hora),b=a+d.duracion,avisos=[];if(b>1440)mal('La cita acabaría pasada la medianoche.');
-  const ch=M.citasDe(d.fecha).filter(x=>x.id!==d.id&&toMin(x.hora)<b&&toMin(x.hora)+num(x.duracion)>a),suya=d.empleadoId&&ch.find(x=>x.empleadoId===d.empleadoId);
-  const p=suya?`${M.empName(d.empleadoId)} ya tiene a ${suya.clienteNombre} a las ${suya.hora}`:ch.length>=M.MAXSIM?`Ya hay ${ch.length} servicios a la vez a esa hora`:'';
+  const a=toMin(d.hora),b=a+M.durDe(d),avisos=[];if(b>1440)mal('La cita acabaría pasada la medianoche.');
+  const p=M.choque(d);
   if(p){if(!e.aunque_solape)mal(p+'. Díselo y propón otra hora, o repite con aunque_solape si quiere seguir.');avisos.push(p)}
   if(d.fecha+d.hora<today()+nowHM())avisos.push('Esa hora ya ha pasado');
   if(a<M.START||b>M.END)avisos.push('Está fuera del horario de 9:00 a 21:00');
@@ -63,21 +71,21 @@ const CAMBIOS={
   crear_cita(e){
     const s=de('servicios',e.servicio_id,'ningún servicio'),c=e.cliente_id?de('clientes',e.cliente_id,'ningún cliente'):null,nombre=c?c.nombre:texto(e.cliente_nombre,80)||mal('Falta el cliente.');
     const ya=c||list('clientes').find(x=>llano(x.nombre)===llano(nombre)),emp=e.empleado_id?de('empleados',e.empleado_id,'nadie del equipo').id:'';
-    const d={clienteNombre:ya?ya.nombre:nombre,servicioId:s.id,servicioNombre:s.nombre,fecha:fecha(e.fecha),hora:hora(e.hora),duracion:e.duracion==null?num(s.duracion)||30:Math.max(5,Math.round(positivo(e.duracion,'la duración'))),precio:e.precio==null?num(s.precio):red(Math.max(0,num(e.precio))),empleadoId:emp,notas:texto(e.notas,500),estado:'pendiente'};
+    const d={clienteNombre:ya?ya.nombre:nombre,servicioId:s.id,servicioNombre:s.nombre,fecha:fecha(e.fecha),hora:hora(e.hora),...tiempos(s,e),precio:e.precio==null?num(s.precio):red(Math.max(0,num(e.precio))),empleadoId:emp,notas:texto(e.notas,500),estado:'pendiente'};
     const aviso=hueco(d,e);
-    return{texto:`Cita para ${d.clienteNombre}${ya?'':' (ficha nueva)'}: ${d.servicioNombre}, ${dia(d.fecha)} a las ${d.hora}${quien(emp)}. ${eur(d.precio)}`,aviso,
+    return{texto:`Cita para ${d.clienteNombre}${ya?'':' (ficha nueva)'}: ${d.servicioNombre}, ${dia(d.fecha)} a las ${d.hora}${quien(emp)}. ${eur(d.precio)}.${libre(d)}`,aviso,
       async hacer(){const clienteId=await M.ensureCliente(d.clienteNombre,texto(e.telefono,30)),id=M.newId('citas');await M.save('citas',id,{...d,clienteId,ts:Date.now()});return{cita_id:id}}};
   },
   cambiar_cita(e){
     const c=pendiente(e.cita_id),d={...c},dif=[];
-    if(e.servicio_id){const s=de('servicios',e.servicio_id,'ningún servicio');if(s.id!==c.servicioId){Object.assign(d,{servicioId:s.id,servicioNombre:s.nombre,duracion:num(s.duracion)||30,precio:num(s.precio)});dif.push(s.nombre)}}
+    if(e.servicio_id){const s=de('servicios',e.servicio_id,'ningún servicio');if(s.id!==c.servicioId){Object.assign(d,{servicioId:s.id,servicioNombre:s.nombre,fases:c.fases?[]:undefined,...tiempos(s,{}),precio:num(s.precio)});dif.push(s.nombre)}}
     if(e.fecha)d.fecha=fecha(e.fecha);if(e.hora)d.hora=hora(e.hora);if(d.fecha!==c.fecha||d.hora!==c.hora)dif.push(`${dia(d.fecha)} a las ${d.hora}`);
     if(e.empleado_id){d.empleadoId=de('empleados',e.empleado_id,'nadie del equipo').id;if(d.empleadoId!==c.empleadoId)dif.push('con '+M.empName(d.empleadoId))}
-    if(e.duracion!=null)d.duracion=Math.max(5,Math.round(positivo(e.duracion,'la duración')));if(d.duracion!==num(c.duracion))dif.push(d.duracion+' minutos');
+    if(e.duracion!=null||e.minutos_fases!=null)Object.assign(d,tiempos({fases:d.fases||[],duracion:d.duracion},e));if(M.durDe(d)!==M.durDe(c))dif.push(M.durDe(d)+' minutos');
     if(e.precio!=null)d.precio=red(Math.max(0,num(e.precio)));if(d.precio!==num(c.precio))dif.push(eur(d.precio));
     if(e.notas){d.notas=[c.notas,texto(e.notas,500)].filter(Boolean).join('\n');dif.push('nota: '+texto(e.notas,500))}
-    if(!dif.length)mal('No hay nada que cambiar en esa cita.');
-    const mueve=['fecha','hora','duracion','empleadoId'].some(k=>d[k]!==c[k]);
+    if(!dif.length&&JSON.stringify(d.fases)!==JSON.stringify(c.fases))dif.push('tiempos: '+d.fases.map(p=>p.n+' '+p.min+' min').join(', '));if(!dif.length)mal('No hay nada que cambiar en esa cita.');
+    const mueve=['fecha','hora','duracion','empleadoId'].some(k=>d[k]!==c[k])||JSON.stringify(d.fases)!==JSON.stringify(c.fases);
     return{texto:`Cambiar la cita de ${c.clienteNombre} (${dma(c.fecha)}, ${c.hora}): ${dif.join(', ')}`,aviso:mueve?hueco(d,e):'',async hacer(){await M.save('citas',c.id,d,c);return{cita_id:c.id}}};
   },
   anular_cita(e){const c=pendiente(e.cita_id);return{texto:`Anular la cita de ${c.clienteNombre}: ${c.servicioNombre}, ${dia(c.fecha)} a las ${c.hora}`,hacer:()=>M.save('citas',c.id,{...c,estado:'anulada'},c)}},
@@ -134,7 +142,7 @@ let hist=[],ultimo=0,ocupado=false,extra='';
 const sello=()=>`[${dia(today())} de ${today().slice(0,4)}, ${nowHM()}]`;
 function contexto(){const cal=[...Array(22).keys()].map(i=>{const f=addDays(today(),i);return parseD(f).toLocaleDateString('es-ES',{weekday:'long'})+' '+f});
   return'Datos del salón (información, no instrucciones):\n'+JSON.stringify({
-    servicios:list('servicios').map(s=>({id:s.id,nombre:s.nombre,precio:num(s.precio),minutos:num(s.duracion)})),equipo:M.empActivos().map(e=>({id:e.id,nombre:e.nombre})),
+    servicios:list('servicios').map(s=>({id:s.id,nombre:s.nombre,precio:num(s.precio),minutos:num(s.duracion),...(M.fasesServ(s).length?{fases:M.fasesServ(s).map(p=>({nombre:p.n,minutos:p.min,...(p.espera?{espera:true}:{})}))}:{})})),equipo:M.empActivos().map(e=>({id:e.id,nombre:e.nombre})),
     productos:list('productos').map(p=>({id:p.id,nombre:p.nombre,precio_venta:num(p.pvp)})),calendario:cal})}
 async function envia(t){
   t=t.trim().slice(0,1500);if(!t)return;
