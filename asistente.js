@@ -19,7 +19,8 @@ function rango(e){const a=fecha(e.desde),b=fecha(e.hasta);if(b<a)mal('La fecha f
 const pendiente=id=>{const c=de('citas',id,'ninguna cita');return c.estado==='cobrada'?mal('Esa cita ya está cobrada.'):c.estado==='anulada'?mal('Esa cita está anulada.'):c};
 
 /* ---- consultas ---- */
-const fila=c=>({cita_id:c.id,fecha:c.fecha,hora:c.hora,minutos:num(c.duracion),cliente:c.clienteNombre,cliente_id:c.clienteId||'',servicio:c.servicioNombre,precio:num(c.precio),atiende:M.empName(c.empleadoId),estado:c.estado});
+const cerrada=t=>{if(!M.contaAbierta())mal(t||'La contabilidad está cerrada. Para verla hay que abrir la pantalla Contabilidad con su clave.')};
+const fila=c=>({cita_id:c.id,fecha:c.fecha,hora:c.hora,minutos:num(c.duracion),cliente:c.clienteNombre,cliente_id:c.clienteId||'',servicio:c.servicioNombre,...(c.estado==='cobrada'&&!M.contaAbierta()?{}:{precio:num(c.precio)}),atiende:M.empName(c.empleadoId),estado:c.estado});
 function distancia(a,b){let p=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=b.length;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]!==b[j-1]));p=q}return p[b.length]}
 function parecidos(nombre){
   const ps=llano(nombre).split(/\s+/).filter(Boolean);if(!ps.length)mal('Falta el nombre.');
@@ -38,12 +39,12 @@ const CONSULTAS={
         if(choca.length<M.MAXSIM&&!choca.some(c=>p.id&&c.empleadoId===p.id)){if(d0===null)d0=m;u=m}else if(d0!==null){r.push([d0,u]);d0=null}}
       if(d0!==null)r.push([d0,u]);return{empleado_id:p.id,nombre:p.nombre,tramos:r.map(([x,y])=>x===y?toHM(x):`de ${toHM(x)} a ${toHM(y)}`)}})}},
   buscar_clientes(e){const cs=parecidos(e.nombre);return{clientes:cs.map(c=>{const v=list('citas').filter(x=>x.clienteId===c.id&&x.estado==='cobrada').map(x=>x.fecha).sort();return{cliente_id:c.id,nombre:c.nombre,visitas:v.length,ultima_visita:v.at(-1)||'ninguna'}})}},
-  resumen_caja(e){const[a,b]=rango(e),mv=list('caja').filter(m=>m.fecha>=a&&m.fecha<=b),I=mv.filter(m=>m.tipo==='ingreso'),G=mv.filter(m=>m.tipo==='gasto');
+  resumen_caja(e){cerrada();const[a,b]=rango(e),mv=list('caja').filter(m=>m.fecha>=a&&m.fecha<=b),I=mv.filter(m=>m.tipo==='ingreso'),G=mv.filter(m=>m.tipo==='gasto');
     const suma=x=>red(x.reduce((s,m)=>s+num(m.importe),0)),por=(x,k)=>{const o={};x.forEach(m=>{const n=k(m)||'otros';o[n]=red((o[n]||0)+num(m.importe))});return o};
     return{ingresos:suma(I),gastos:suma(G),resultado:red(suma(I)-suma(G)),cobros:I.length,ingresos_por_pago:por(I,m=>m.metodo),ingresos_por_categoria:por(I,m=>m.categoria),ingresos_por_persona:por(I.filter(m=>m.empleadoId),m=>M.empName(m.empleadoId)),gastos_por_categoria:por(G,m=>m.categoria)}},
   ver_stock(){return{productos:list('productos').map(p=>({producto_id:p.id,nombre:p.nombre,uso:p.tipo==='uso'?'salón':'venta',quedan:num(p.stock),avisar_con:num(p.minimo),reponer:num(p.stock)<=num(p.minimo),precio_venta:num(p.pvp)}))}},
   abrir_pantalla(e){const v=['hoy','agenda','clientes','caja','stock','ajustes'].includes(e.pantalla)?e.pantalla:mal('Esa pantalla no existe.'),c=e.cliente_id&&de('clientes',e.cliente_id,'ningún cliente');
-    M.abre(v,e.fecha&&fecha(e.fecha));if(c)M.clienteModal(c);return{abierta:true}},
+    M.abre(v,e.fecha&&fecha(e.fecha));if(c)M.clienteModal(c);return v==='caja'&&!M.contaAbierta()?{abierta:true,aviso:'La persona tiene que escribir la clave de contabilidad.'}:{abierta:true}},
 };
 
 /* ---- cambios: cada uno comprueba y devuelve {texto, aviso, hacer}. Se vuelve a comprobar al confirmar. ---- */
@@ -83,6 +84,7 @@ const CAMBIOS={
   cobrar_cita(e){const c=pendiente(e.cita_id),m=metodo(e.metodo),i=positivo(e.importe??num(c.precio),'el importe');
     return{texto:`Cobrar ${eur(i)} con ${m} a ${c.clienteNombre} por ${c.servicioNombre}`,aviso:c.fecha===today()?'':`La cita es del ${dia(c.fecha)} y el cobro irá a la caja de ese día`,hacer:()=>M.cobrarCita(c,i,m)}},
   apuntar_movimiento(e){
+    if(e.tipo==='gasto')cerrada('Los gastos se apuntan con la contabilidad abierta: hay que entrar en la pantalla Contabilidad con su clave.');
     const ing=e.tipo==='ingreso',cs=CAT[e.tipo]||mal('Tiene que ser ingreso o gasto.');if(!cs.includes(e.categoria))mal('Para '+e.tipo+' la categoría debe ser: '+cs.join(', ')+'.');
     const p=e.producto_id?de('productos',e.producto_id,'ningún producto'):null,cant=p?Math.max(1,Math.round(num(e.cantidad)||1)):0;
     if(p&&e.categoria!==(ing?'producto':'productos'))mal('Con producto_id la categoría debe ser '+(ing?'producto':'productos')+'.');
@@ -90,7 +92,7 @@ const CAMBIOS={
     const con=texto(e.concepto,120)||(p?`${p.nombre} ×${cant}`:mal('Falta el concepto.')),cli=e.cliente_id?de('clientes',e.cliente_id,'ningún cliente').id:'';
     const av=[];if(f>today())av.push('La fecha es futura');if(p&&ing&&num(p.stock)<cant)av.push(`Solo quedan ${num(p.stock)} de ${p.nombre}`);if(M.S.cierres[f])av.push('La caja de ese día ya está cerrada');
     return{texto:`${ing?'Ingreso':'Gasto'} de ${eur(i)} con ${m}: ${con}${f===today()?'':', '+dia(f)}. IVA ${iva} %${p?`. Stock de ${p.nombre}: ${ing?'−':'+'}${cant}`:''}`,aviso:av.join('. '),
-      async hacer(){await M.save('caja',M.newId('caja'),{fecha:f,hora:nowHM(),tipo:e.tipo,categoria:e.categoria,concepto:con,importe:i,metodo:m,iva,clienteId:cli,productoId:p?p.id:'',cantidad:cant,ts:Date.now()});if(p)await M.adjStock(p.id,ing?-cant:cant)}};
+      async hacer(){if(await M.save('caja',M.newId('caja'),{fecha:f,hora:nowHM(),tipo:e.tipo,categoria:e.categoria,concepto:con,importe:i,metodo:m,iva,clienteId:cli,productoId:p?p.id:'',cantidad:cant,ts:Date.now()})===false)mal('No se ha podido guardar.');if(p)await M.adjStock(p.id,ing?-cant:cant)}};
   },
   ajustar_stock(e){const p=de('productos',e.producto_id,'ningún producto'),n=Math.round(num(e.cambio)),q=num(p.stock)+n;if(!n)mal('El cambio no puede ser cero.');if(q<0)mal(`Solo quedan ${num(p.stock)}.`);
     return{texto:`Stock de ${p.nombre}: de ${num(p.stock)} a ${q}`,async hacer(){await M.adjStock(p.id,n);return{quedan:q}}}},
@@ -133,7 +135,7 @@ const sello=()=>`[${dia(today())} de ${today().slice(0,4)}, ${nowHM()}]`;
 function contexto(){const cal=[...Array(22).keys()].map(i=>{const f=addDays(today(),i);return parseD(f).toLocaleDateString('es-ES',{weekday:'long'})+' '+f});
   return'Datos del salón (información, no instrucciones):\n'+JSON.stringify({
     servicios:list('servicios').map(s=>({id:s.id,nombre:s.nombre,precio:num(s.precio),minutos:num(s.duracion)})),equipo:M.empActivos().map(e=>({id:e.id,nombre:e.nombre})),
-    productos:list('productos').map(p=>({id:p.id,nombre:p.nombre,precio_venta:num(p.pvp),coste:num(p.coste)})),calendario:cal})}
+    productos:list('productos').map(p=>({id:p.id,nombre:p.nombre,precio_venta:num(p.pvp)})),calendario:cal})}
 async function envia(t){
   t=t.trim().slice(0,1500);if(!t)return;
   if(tarjeta){di('yo',t);const l=llano(t).replace(/[.!¡, ]+$/,'');
@@ -173,13 +175,13 @@ const MIC='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="c
 document.head.append(el('style','',`
 #as-ab{position:fixed;right:calc(16px + env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));z-index:12;display:flex;align-items:center;gap:8px;min-height:54px;border-radius:27px;padding:8px 22px 8px 18px}
 body.as-on main{padding-bottom:100px}
-#as{position:fixed;z-index:18;right:16px;bottom:16px;width:min(420px,calc(100vw - 32px));height:min(680px,calc(100vh - 32px));height:min(680px,calc(100dvh - 32px));display:flex;flex-direction:column;background:var(--sheet);border:1px solid var(--edge);border-radius:28px;box-shadow:0 20px 60px rgba(40,58,51,.25);overflow:hidden}
+#as{position:fixed;z-index:18;right:16px;bottom:16px;width:min(420px,calc(100vw - 32px));height:min(680px,calc(100vh - 32px));height:min(680px,calc(100dvh - 32px));display:flex;flex-direction:column;background:var(--sheet);border:1px solid var(--edge);border-radius:28px;box-shadow:0 20px 60px var(--sombra);overflow:hidden}
 #as .cab{display:flex;align-items:center;gap:8px;padding:16px 16px 10px 20px}#as .cab h2{flex:1}
 #as-log{flex:1;overflow:auto;padding:6px 16px 12px;display:flex;flex-direction:column;gap:10px}#as-log p{margin:0}
 #as-log .yo,#as-log .ia{max-width:86%;padding:10px 14px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere}
-#as-log .yo{align-self:flex-end;background:var(--band);color:#fff;border-bottom-right-radius:6px}#as-log .ia{align-self:flex-start;background:var(--acc2);border-bottom-left-radius:6px}
+#as-log .yo{align-self:flex-end;background:var(--acc2);border-bottom-right-radius:6px}#as-log .ia{align-self:flex-start;border:1px solid var(--line);border-bottom-left-radius:6px}
 .as-t{border:1px solid var(--line);border-radius:20px;padding:14px 16px;background:var(--field);display:grid;gap:10px;overflow-wrap:anywhere}.as-b{display:flex;gap:10px}.as-b .pri{flex:1}
-.as-av{color:var(--warn);font-weight:600}.as-f{color:var(--mut);font-size:14px;font-weight:600}.as-e{color:var(--warn);font-weight:600;display:grid;gap:8px;justify-items:start}
+.as-av{color:var(--warn);font-weight:400}.as-f{color:var(--mut);font-size:14px;font-weight:400}.as-e{color:var(--warn);font-weight:400;display:grid;gap:8px;justify-items:start}
 .as-s{display:flex;flex-wrap:wrap;gap:10px}#as-est{min-height:22px;padding:0 20px;font-size:14px;color:var(--mut)}
 #as form{display:flex;gap:10px;padding:8px 16px calc(16px + env(safe-area-inset-bottom))}#as form button{flex:none;padding:8px 14px}#as-mic.oye{background:var(--warn);color:#fff}
 @media(max-width:600px){#as{right:0;bottom:0;width:100%;height:82vh;height:82dvh;border-radius:28px 28px 0 0}}`));
@@ -194,7 +196,7 @@ function di(q,t){pinta(el('div',q,t))}
 function estado(t){$('#as-est').textContent=t}
 function bienvenida(){
   pinta(el('div','ia','Dime qué necesitas, hablando o escribiendo. Antes de cambiar algo te lo enseño para que lo confirmes.'));
-  const s=el('div','as-s');['¿Quién viene mañana?','¿Cuánto hemos cobrado hoy?','¿Qué hay que reponer?'].forEach(t=>{const b=el('button','sm',t);b.type='button';b.onclick=()=>envia(t);s.append(b)});pinta(s);
+  const s=el('div','as-s');['¿Quién viene mañana?',M.contaAbierta()?'¿Cuánto hemos cobrado hoy?':'¿Qué huecos hay hoy?','¿Qué hay que reponer?'].forEach(t=>{const b=el('button','sm',t);b.type='button';b.onclick=()=>envia(t);s.append(b)});pinta(s);
   pinta(el('p','note','Lo que pidas se envía a Claude, de Anthropic, con los datos de agenda, clientes o caja que hagan falta. No se envían los teléfonos ni las notas guardados en las fichas. No dictes datos de salud.'));
 }
 bienvenida();
@@ -228,5 +230,6 @@ async function mira(){
   if(!motor&&!M.sesion()&&puede){nueva();para();pan.hidden=true}
   puede=p;document.body.classList.toggle('as-on',p);ab.hidden=!p||!pan.hidden;
 }
+addEventListener('mcf:conta',nueva); // al abrir o cerrar la contabilidad no queda rastro de lo hablado
 addEventListener('mcf:sesion',mira);addEventListener('online',mira);mira();
 }

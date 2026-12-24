@@ -1,6 +1,8 @@
 /* Servidor de MC Fuentes: sirve la app y guarda los datos compartidos en SQLite.
    Su única dependencia es el SDK de Anthropic, para el asistente. Variables: RESPONSABLE_CORREO y RESPONSABLE_CLAVE (usuario principal), PORT.
-   Los datos van al volumen de Railway (RAILWAY_VOLUME_MOUNT_PATH). */
+   Los datos van al volumen de Railway (RAILWAY_VOLUME_MOUNT_PATH).
+   Contabilidad: caja, cierres y costes solo salen por /api/contabilidad, con una clave propia que se pide cada vez.
+   Un usuario normal puede apuntar un cobro, pero no leer, cambiar ni borrar ninguno. */
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {mkdirSync,readdirSync,rmSync,existsSync} from 'node:fs';
@@ -29,6 +31,7 @@ else{
     CREATE INDEX IF NOT EXISTS docs_rev ON docs(rev);
     CREATE TABLE IF NOT EXISTS hechas(uid TEXT PRIMARY KEY,cuando INTEGER) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS asistente(dia TEXT PRIMARY KEY,usos INTEGER) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS ajustes(k TEXT PRIMARY KEY,v TEXT) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS usuarios(id TEXT PRIMARY KEY,nombre TEXT,correo TEXT UNIQUE,clave TEXT,rol TEXT);
     CREATE TABLE IF NOT EXISTS sesiones(h TEXT PRIMARY KEY,usuario TEXT,visto INTEGER);`);
 }
@@ -78,9 +81,29 @@ function aplica(o,por){
   else{if(!d)return;Object.assign(d,o.pon);for(const k of o.quita||[])delete d[k];for(const k in o.suma||{})d[k]=(Number(d[k])||0)+o.suma[k]}
   q('INSERT INTO docs VALUES(?,?,?,?,?,?) ON CONFLICT(c,id) DO UPDATE SET d=excluded.d,rev=excluded.rev,por=excluded.por,cuando=excluded.cuando').run(o.c,o.id,d&&JSON.stringify(d),++rev,por,Date.now());
 }
+/* ---- contabilidad ---- */
+const PRIV=['caja','cierres','costes'],enPriv=PRIV.map(c=>`'${c}'`).join();
+const AJENOS={citas:['cobrado','metodo'],productos:['coste']}; // datos de contabilidad que nunca se guardan en fichas abiertas al equipo
+function limpia(o){for(const k of AJENOS[o.c]||[]){if(o.pon)delete o.pon[k];if(o.suma)delete o.suma[k]}return o}
+/* lo que puede apuntar cualquiera del equipo; un cobro repetido se ignora, sin decir que ya existía */
+function abierta(o){
+  if(!PRIV.includes(o.c))return true;
+  return o.c==='caja'&&o.nuevo===true&&!o.borra&&o.pon?.tipo==='ingreso';
+}
+const repetido=o=>PRIV.includes(o.c)&&!!q('SELECT d FROM docs WHERE c=? AND id=?').get(o.c,o.id)?.d;
+const abiertas=new Map(),DURA=30*60000; // huella → {sesion,hasta}. Solo en memoria: al reiniciar queda todo cerrado
+function conta(req,u){
+  const h=huella(String(req.headers['x-contabilidad']||'')),a=abiertas.get(h);
+  if(a&&a.hasta<Date.now())abiertas.delete(h);
+  if(!a||a.sesion!==u.h||a.hasta<Date.now()){throw new Mal(403,'La contabilidad está cerrada.')}
+  return h;
+}
+const claveConta=()=>q("SELECT v FROM ajustes WHERE k='clave_conta'").get()?.v;
+function frena(k,n){const v=(intentos.get(k)||0)+1;if(v>n)throw new Mal(429,'Demasiados intentos. Espera 15 minutos.');intentos.set(k,v)}
+
 const oyentes=new Set(),avisa=()=>{for(const f of [...oyentes])f()};
 const TOPE=2000;
-function desde(r){const f=q('SELECT c,id,d,rev FROM docs WHERE rev>? ORDER BY rev LIMIT ?').all(r,TOPE);
+function desde(r,priv){const f=q(`SELECT c,id,d,rev FROM docs WHERE rev>? AND c ${priv?'':'NOT '}IN(${enPriv}) ORDER BY rev LIMIT ?`).all(r,TOPE);
   return{rev:f.length===TOPE?f[TOPE-1].rev:rev,mas:f.length===TOPE,cambios:f.map(x=>[x.c,x.id,x.d&&JSON.parse(x.d),x.rev])}}
 
 /* ---- acceso ---- */
@@ -123,7 +146,7 @@ const API={
   'POST /api/cambios':async req=>{
     const b=await cuerpo(req),u=quien(req);if(!Array.isArray(b.ops)||b.ops.length>500)throw new Mal(400,'Petición no válida.');
     const antes=rev,malas=[];
-    try{tx(()=>b.ops.forEach(o=>{if(opOk(o))aplica(o,u.id);else malas.push(o&&o.uid)}))}catch(e){rev=antes;throw e}
+    try{tx(()=>b.ops.forEach(o=>{if(!opOk(o)||!abierta(o))malas.push(o&&o.uid);else if(!repetido(o))aplica(limpia(o),u.id)}))}catch(e){rev=antes;throw e}
     if(rev!==antes)avisa();const r=Math.max(0,Math.floor(+b.desde)||0);return{...(r>rev?{reinicia:true}:desde(r)),rol:u.rol,malas};
   },
   'POST /api/asistente':async req=>{
@@ -134,6 +157,29 @@ const API={
     if(usado>=asistente.MAX_DIA)throw new Mal(429,'El asistente ha llegado a su límite de uso de hoy. Mañana vuelve a funcionar.');
     q('INSERT INTO asistente VALUES(?,1) ON CONFLICT(dia) DO UPDATE SET usos=usos+1').run(dia);
     try{return await asistente.responde(b.mensajes)}catch(e){throw e instanceof asistente.Fallo?new Mal(e.n,e.message):e}
+  },
+  'GET /api/contabilidad/estado':async req=>{const u=quien(req);return{hayClave:!!claveConta(),duena:u.rol==='duena'}},
+  'POST /api/contabilidad/abrir':async req=>{
+    const b=await cuerpo(req),u=quien(req),g=claveConta();if(!g)throw new Mal(409,'Todavía no hay clave de contabilidad.');
+    frena('k'+u.id,8);if(!await comprueba(String(b.clave||'').slice(0,200),g))throw new Mal(400,'La clave no es correcta.');
+    intentos.delete('k'+u.id);const t=randomBytes(32).toString('base64url');abiertas.set(huella(t),{sesion:u.h,hasta:Date.now()+DURA});return{token:t};
+  },
+  'POST /api/contabilidad/cerrar':async req=>{const u=quien(req);abiertas.delete(conta(req,u));return{}},
+  // poner o cambiar la clave exige además la contraseña de la responsable, por si la tablet tiene su sesión abierta
+  'POST /api/contabilidad/clave':async req=>{
+    const b=await cuerpo(req),u=quien(req);soloDuena(u);frena('p'+u.id,8);
+    if(!await comprueba(String(b.cuenta||'').slice(0,200),u.clave))throw new Mal(400,'Tu contraseña de la app no es correcta.');
+    if(typeof b.nueva!=='string'||b.nueva.length<6||b.nueva.length>200)throw new Mal(400,'La clave necesita al menos 6 caracteres.');
+    if(b.nueva===b.cuenta)throw new Mal(400,'La clave debe ser distinta de tu contraseña de la app.');
+    const g=await cifra(b.nueva);q("INSERT INTO ajustes VALUES('clave_conta',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(g);
+    intentos.delete('p'+u.id);abiertas.clear();return{};
+  },
+  'GET /api/contabilidad':async(req,url)=>{conta(req,quien(req));const r=Math.max(0,Math.floor(+url.searchParams.get('desde'))||0);return r>rev?{reinicia:true}:desde(r,true)},
+  'POST /api/contabilidad':async req=>{
+    const b=await cuerpo(req),u=quien(req);conta(req,u);if(!Array.isArray(b.ops)||b.ops.length>500)throw new Mal(400,'Petición no válida.');
+    const antes=rev,malas=[];
+    try{tx(()=>b.ops.forEach(o=>{if(opOk(o))aplica(limpia(o),u.id);else malas.push(o&&o.uid)}))}catch(e){rev=antes;throw e}
+    if(rev!==antes)avisa();const r=Math.max(0,Math.floor(+b.desde)||0);return{...(r>rev?{reinicia:true}:desde(r,true)),malas};
   },
   'GET /api/usuarios':async req=>{soloDuena(quien(req));return{usuarios:q("SELECT id,nombre,correo FROM usuarios WHERE rol<>'duena' ORDER BY nombre").all()}},
   'POST /api/usuarios':async req=>{
@@ -154,7 +200,7 @@ const servidor=http.createServer(async(req,res)=>{
   const json=(n,x)=>{if(res.destroyed)return;res.writeHead(n,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(x))};
   try{
     if(url.pathname.startsWith('/api/')){
-      if(o&&ORIGENES.has(o)){res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type');res.setHeader('Access-Control-Max-Age','86400')}
+      if(o&&ORIGENES.has(o)){res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type, X-Contabilidad');res.setHeader('Access-Control-Max-Age','86400')}
       if(req.method==='OPTIONS'){res.writeHead(204);return res.end()}
       if(url.pathname==='/api/estado')return json(fallo?503:200,{ok:!fallo,fallo,asistente:asistente.activo&&!fallo});
       const f=API[req.method+' '+url.pathname];if(!f)throw new Mal(404,'No existe.');
