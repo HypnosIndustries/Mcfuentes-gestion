@@ -2,7 +2,15 @@
   "name": "mcfuentes-gestion",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=24"},
-  "scripts": {"start": "node servidor/servidor.js", "actualizar": "node version.js",
-    "test": "node version.js --comprueba && node --test servidor/prueba.test.js"}
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node servidor/servidor.js",
+    "actualizar": "node version.js",
+    "test": "node version.js --comprueba && node --test servidor/prueba.test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0"
+  }
 }

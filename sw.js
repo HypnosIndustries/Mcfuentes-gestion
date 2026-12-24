@@ -1,6 +1,6 @@
 /* La versión la pone `npm run actualizar` a partir del contenido. Al cambiar, cada aparato lo descarga todo junto y se actualiza solo. */
-const V='mcf-9129d2ea';
-const CORE=['./','./config.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./icon-180.png'];
+const V='mcf-d40be68f';
+const CORE=['./','./config.js','./asistente.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./icon-180.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(CORE.map(u=>new Request(u,{cache:'reload'})))).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==V).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{

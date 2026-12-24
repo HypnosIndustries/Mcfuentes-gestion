@@ -1,5 +1,5 @@
 /* Servidor de MC Fuentes: sirve la app y guarda los datos compartidos en SQLite.
-   Sin dependencias. Variables: RESPONSABLE_CORREO y RESPONSABLE_CLAVE (usuario principal), PORT.
+   Su única dependencia es el SDK de Anthropic, para el asistente. Variables: RESPONSABLE_CORREO y RESPONSABLE_CLAVE (usuario principal), PORT.
    Los datos van al volumen de Railway (RAILWAY_VOLUME_MOUNT_PATH). */
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
@@ -9,11 +9,12 @@ import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,randomUUID,createHash,scrypt,timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
+import * as asistente from './asistente.js';
 
 const RAIZ=join(dirname(fileURLToPath(import.meta.url)),'..');
 const SCRYPT=promisify(scrypt),env=process.env;
 const ORIGENES=new Set(['https://hypnosindustries.github.io',...(env.ORIGENES||'').split(',').filter(Boolean)]);
-const ESTATICOS=['index.html','config.js','sw.js','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png','icon-maskable.png'];
+const ESTATICOS=['index.html','config.js','asistente.js','sw.js','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png','icon-maskable.png'];
 const TIPOS={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.webmanifest':'application/manifest+json','.png':'image/png'};
 const DIA=864e5,ESPERA=+env.ESPERA_MS||25000;
 
@@ -27,6 +28,7 @@ else{
     CREATE TABLE IF NOT EXISTS docs(c TEXT,id TEXT,d TEXT,rev INTEGER NOT NULL,por TEXT,cuando INTEGER,PRIMARY KEY(c,id)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS docs_rev ON docs(rev);
     CREATE TABLE IF NOT EXISTS hechas(uid TEXT PRIMARY KEY,cuando INTEGER) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS asistente(dia TEXT PRIMARY KEY,usos INTEGER) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS usuarios(id TEXT PRIMARY KEY,nombre TEXT,correo TEXT UNIQUE,clave TEXT,rol TEXT);
     CREATE TABLE IF NOT EXISTS sesiones(h TEXT PRIMARY KEY,usuario TEXT,visto INTEGER);`);
 }
@@ -106,6 +108,8 @@ const soloDuena=u=>{if(u.rol!=='duena')throw new Mal(403,'Solo la persona respon
 async function cuerpo(req){let n=0;const p=[];for await(const x of req){n+=x.length;if(n>4e6)throw new Mal(413,'Demasiados datos.');p.push(x)}
   try{const j=JSON.parse(Buffer.concat(p).toString()||'{}');if(objeto(j))return j}catch(e){}throw new Mal(400,'Petición no válida.')}
 
+const ritmo=new Map();setInterval(()=>ritmo.clear(),60000).unref();
+
 const API={
   'POST /api/entrar':async req=>entrar(await cuerpo(req),req.headers['x-real-ip']||req.socket.remoteAddress),
   'POST /api/salir':async req=>{q('DELETE FROM sesiones WHERE h=?').run(quien(req).h);avisa();return{}},
@@ -121,6 +125,15 @@ const API={
     const antes=rev,malas=[];
     try{tx(()=>b.ops.forEach(o=>{if(opOk(o))aplica(o,u.id);else malas.push(o&&o.uid)}))}catch(e){rev=antes;throw e}
     if(rev!==antes)avisa();const r=Math.max(0,Math.floor(+b.desde)||0);return{...(r>rev?{reinicia:true}:desde(r)),rol:u.rol,malas};
+  },
+  'POST /api/asistente':async req=>{
+    const u=quien(req);if(!asistente.activo)throw new Mal(404,'El asistente no está activado.');
+    const b=await cuerpo(req);if(!asistente.mensajesOk(b.mensajes))throw new Mal(400,'La conversación es demasiado larga. Empieza una nueva.');
+    const n=(ritmo.get(u.id)||0)+1;if(n>30)throw new Mal(429,'Vas muy rápido. Espera un minuto.');ritmo.set(u.id,n);
+    const dia=new Date().toISOString().slice(0,10),usado=q('SELECT usos FROM asistente WHERE dia=?').get(dia)?.usos||0;
+    if(usado>=asistente.MAX_DIA)throw new Mal(429,'El asistente ha llegado a su límite de uso de hoy. Mañana vuelve a funcionar.');
+    q('INSERT INTO asistente VALUES(?,1) ON CONFLICT(dia) DO UPDATE SET usos=usos+1').run(dia);
+    try{return await asistente.responde(b.mensajes)}catch(e){throw e instanceof asistente.Fallo?new Mal(e.n,e.message):e}
   },
   'GET /api/usuarios':async req=>{soloDuena(quien(req));return{usuarios:q("SELECT id,nombre,correo FROM usuarios WHERE rol<>'duena' ORDER BY nombre").all()}},
   'POST /api/usuarios':async req=>{
@@ -143,7 +156,7 @@ const servidor=http.createServer(async(req,res)=>{
     if(url.pathname.startsWith('/api/')){
       if(o&&ORIGENES.has(o)){res.setHeader('Access-Control-Allow-Origin',o);res.setHeader('Vary','Origin');res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type');res.setHeader('Access-Control-Max-Age','86400')}
       if(req.method==='OPTIONS'){res.writeHead(204);return res.end()}
-      if(url.pathname==='/api/estado')return json(fallo?503:200,{ok:!fallo,fallo});
+      if(url.pathname==='/api/estado')return json(fallo?503:200,{ok:!fallo,fallo,asistente:asistente.activo&&!fallo});
       const f=API[req.method+' '+url.pathname];if(!f)throw new Mal(404,'No existe.');
       if(fallo)throw new Mal(503,fallo);
       return json(200,await f(req,url,res));

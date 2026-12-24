@@ -355,14 +355,14 @@ async function conectar(s){
   docs.forEach(x=>n.B.set(clave(x.c,x.id),x.d));cola.forEach(encola);
   docs.forEach(x=>calcula(x.c,x.id));cola.forEach(o=>calcula(o.c,o.id));
   if(n.rev)n.sync=true;
-  $('#login').hidden=true;status('');route();pill();bucle(n);
+  $('#login').hidden=true;status('');route();pill();bucle(n);dispatchEvent(new Event('mcf:sesion'));
 }
 async function limpiarYSalir(){
   const n=N;N=null;try{await pide('POST','/api/salir',{},null,n.token)}catch(e){}
   await idb.tx(s=>['docs','cola','meta'].forEach(x=>s(x).clear()));put('sesion',null);put('cola-de',null);location.reload();
 }
 async function caducada(){ // le han quitado el acceso o ha cambiado la contraseña: se borran los datos, pero no lo que quedaba por subir
-  N=null;await idb.tx(s=>{s('docs').clear();s('meta').clear()});put('sesion',null);COLS.forEach(c=>S[c]={});closeModal();render();pill();
+  N=null;await idb.tx(s=>{s('docs').clear();s('meta').clear()});put('sesion',null);COLS.forEach(c=>S[c]={});closeModal();render();pill();dispatchEvent(new Event('mcf:sesion'));
   pantallaEntrar('Tu sesión ha terminado. Vuelve a entrar con tu usuario.');
 }
 function pantallaEntrar(m){$('#login').hidden=false;$('#lg-local').hidden=!get('init');$('#lg-msg').textContent=typeof m==='string'?m:''}
@@ -409,7 +409,7 @@ function salir(){const n=N.cola.size;openModal('¿Salir en este dispositivo?',`<
 function actualizaciones(){
   if(!('serviceWorker' in navigator)||!isSecureContext)return;
   let habia=!!navigator.serviceWorker.controller,nueva=false; // el primer cambio de un aparato nuevo es la instalación, no una actualización
-  const intenta=()=>{if(!nueva)return;if(!$('#modal').hidden||!$('#login').hidden||$('#imp-txt').value.trim()){setTimeout(intenta,3000);return}nueva=false;location.reload()};
+  const intenta=()=>{if(!nueva)return;if(!$('#modal').hidden||!$('#login').hidden||(window.asistenteAbierto&&asistenteAbierto())||$('#imp-txt').value.trim()){setTimeout(intenta,3000);return}nueva=false;location.reload()};
   navigator.serviceWorker.addEventListener('controllerchange',()=>{if(habia){nueva=true;intenta()}habia=true});
   navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{const u=()=>r.update().catch(()=>{});setInterval(u,15*60000);addEventListener('online',u);document.addEventListener('visibilitychange',()=>{if(!document.hidden)u()})}).catch(()=>{});
   if(window.caches)caches.keys().then(k=>{const v=k.find(x=>x.startsWith('mcf-'));if(v)$('#v-num').textContent='Versión '+v.slice(4)}).catch(()=>{});
@@ -483,11 +483,14 @@ function cobrarModal(c){
   <label>Forma de pago${seg('f-met',METODOS,'efectivo')}</label>`;
   openModal('Cobrar cita',html,[{t:'Confirmar cobro',cls:'pri',fn:async()=>{
     const imp=num(val('f-imp'));if(imp<=0){toast('Pon un importe.');return false}
-    const metodo=radio('f-met')||'efectivo',movId='cita-'+c.id;
+    const metodo=radio('f-met')||'efectivo';
     if((S.citas[c.id]||c).estado==='cobrada'){toast('Esta cita ya se ha cobrado en otro dispositivo.');return}
-    await save('caja',movId,{fecha:c.fecha,hora:nowHM(),tipo:'ingreso',categoria:'servicio',concepto:`${c.servicioNombre} · ${c.clienteNombre}`,importe:imp,metodo,iva:21,citaId:c.id,clienteId:c.clienteId||'',empleadoId:c.empleadoId||'',ts:Date.now()});
-    await save('citas',c.id,{...c,estado:'cobrada',movId,cobrado:imp,metodo},c);toast('Cobro registrado: '+eur(imp));
+    await cobrarCita(c,imp,metodo);toast('Cobro registrado: '+eur(imp));
   }}]);
+}
+async function cobrarCita(c,imp,metodo){const movId='cita-'+c.id;
+    await save('caja',movId,{fecha:c.fecha,hora:nowHM(),tipo:'ingreso',categoria:'servicio',concepto:`${c.servicioNombre} · ${c.clienteNombre}`,importe:imp,metodo,iva:21,citaId:c.id,clienteId:c.clienteId||'',empleadoId:c.empleadoId||'',ts:Date.now()});
+    await save('citas',c.id,{...c,estado:'cobrada',movId,cobrado:imp,metodo},c);
 }
 
 /* ---- caja ---- */
@@ -703,7 +706,11 @@ $('#restore').addEventListener('change',async e=>{const f=e.target.files[0];if(!
     COLS.forEach(c=>{S[c]=j.datos[c]||{};persist(c)});localStorage.setItem(LS+'init','1');render();toast('Copia restaurada.')}}])}
   catch(err){toast('Ese archivo no es una copia válida de la app.')}e.target.value=''});
 actualizaciones();
+/* lo que usa asistente.js */
+window.MCF={S,list,save,adjStock,ensureCliente,cobrarCita,clienteModal,citasDe,pide,errTxt,toast,newId,num,eur,toMin,toHM,today,nowHM,addDays,longDate,parseD,empName,empActivos,START,END,MAXSIM,METODOS,sesion:()=>!!N,
+  abre(v,fecha){if(fecha&&v==='agenda')$('#ag-fecha').value=fecha;if(fecha&&v==='caja')$('#cj-fecha').value=fecha;if(location.hash==='#'+v)route();else location.hash=v}};
 }
 </script>
+<script src="asistente.js"></script>
 </body>
 </html>

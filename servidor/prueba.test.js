@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {mkdtempSync,readdirSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+import test from 'node:test';import assert from 'node:assert/strict';import {spawn} from 'node:child_process';import {mkdtempSync,readdirSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import http from 'node:http';
 const D=mkdtempSync(join(tmpdir(),'mcf-')),P=8191,U='http://127.0.0.1:'+P;let p,n=0;
 const arranca=(mas={})=>new Promise(ok=>{p=spawn(process.execPath,[join(import.meta.dirname,'servidor.js')],{env:{...process.env,PORT:P,DATOS:D,ESPERA_MS:1500,RESPONSABLE_CORREO:'Jefa@test.es',RESPONSABLE_CLAVE:'clave-larga',...mas}});p.stdout.once('data',ok);p.stderr.on('data',x=>process.env.VER&&console.error(String(x)))});
 const para=()=>new Promise(ok=>{p.once('exit',ok);p.kill('SIGTERM')});
@@ -38,4 +38,19 @@ test('servidor',async t=>{
   });
   await t.test('límite de intentos',async()=>{let u;for(let i=0;i<9;i++)u=await pide('POST','/api/entrar',{correo:'no@test.es',clave:'x'});assert.equal(u.n,429)});
   await t.test('en Railway sin volumen no acepta datos',async()=>{await para();await arranca({RAILWAY_ENVIRONMENT_ID:'x'});assert.equal((await pide('POST','/api/entrar',{})).n,503)});
+  await t.test('asistente',async()=>{
+    let visto,cab,resp={n:200,b:{id:'m',type:'message',role:'assistant',model:'x',content:[{type:'text',text:'Hola'}],stop_reason:'end_turn',usage:{input_tokens:1,output_tokens:1}}};
+    const falso=http.createServer(async(q,s)=>{let b='';for await(const x of q)b+=x;visto=JSON.parse(b);cab=q.headers;s.writeHead(resp.n,{'Content-Type':'application/json','x-should-retry':'false'});s.end(JSON.stringify(resp.b))}).listen(8192);t.after(()=>falso.close());
+    const M=[{role:'user',content:[{type:'text',text:'hola'}]}],jefa=async()=>(await pide('POST','/api/entrar',{correo:'jefa@test.es',clave:'clave-larga'})).token;
+    await para();await arranca({ANTHROPIC_API_KEY:''});assert.equal((await pide('GET','/api/estado')).asistente,false);let k=await jefa();assert.equal((await pide('POST','/api/asistente',{mensajes:M},k)).n,404);
+    await para();await arranca({ANTHROPIC_API_KEY:'clave-ia',ANTHROPIC_BASE_URL:'http://127.0.0.1:8192',ASISTENTE_MAX_DIA:'3'});k=await jefa();
+    assert.equal((await pide('GET','/api/estado')).asistente,true);assert.equal((await pide('POST','/api/asistente',{mensajes:M})).n,401);
+    for(const m of [null,[],[{role:'system',content:'x'}],[{role:'user',content:'x'}],[...M,{role:'assistant',content:[{type:'text',text:'x'}]}],[{role:'user',content:[{type:'image'}]}]])assert.equal((await pide('POST','/api/asistente',{mensajes:m},k)).n,400);
+    const r=await pide('POST','/api/asistente',{mensajes:M},k);assert.equal(r.content[0].text,'Hola');assert.equal(r.stop_reason,'end_turn');assert.ok(!JSON.stringify(r).includes('clave-ia'));
+    assert.equal(cab.authorization||cab['x-api-key'],'Bearer clave-ia');assert.deepEqual(visto.messages,M);assert.equal(visto.tools.length,13);assert.equal(visto.model,'claude-opus-5-6');
+    resp={n:401,b:{type:'error',error:{type:'authentication_error',message:'x'}}};const e=await pide('POST','/api/asistente',{mensajes:M},k);assert.equal(e.n,502);assert.match(e.error,/clave/);
+    resp={n:429,b:{type:'error',error:{type:'rate_limit_error',message:'x'}}};assert.equal((await pide('POST','/api/asistente',{mensajes:M},k)).n,503);
+    assert.equal((await pide('POST','/api/asistente',{mensajes:M},k)).n,429); // límite diario
+    assert.equal((await fetch(U+'/servidor/asistente.js')).status,404);
+  });
 });
