@@ -408,9 +408,9 @@ function salir(){const n=N.cola.size;openModal('¿Salir en este dispositivo?',`<
 /* ---- actualizaciones automáticas ---- */
 function actualizaciones(){
   if(!('serviceWorker' in navigator)||!isSecureContext)return;
-  const habia=!!navigator.serviceWorker.controller;let nueva=false;
+  let habia=!!navigator.serviceWorker.controller,nueva=false; // el primer cambio de un aparato nuevo es la instalación, no una actualización
   const intenta=()=>{if(!nueva)return;if(!$('#modal').hidden||!$('#login').hidden||$('#imp-txt').value.trim()){setTimeout(intenta,3000);return}nueva=false;location.reload()};
-  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(habia){nueva=true;intenta()}});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(habia){nueva=true;intenta()}habia=true});
   navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{const u=()=>r.update().catch(()=>{});setInterval(u,15*60000);addEventListener('online',u);document.addEventListener('visibilitychange',()=>{if(!document.hidden)u()})}).catch(()=>{});
   if(window.caches)caches.keys().then(k=>{const v=k.find(x=>x.startsWith('mcf-'));if(v)$('#v-num').textContent='Versión '+v.slice(4)}).catch(()=>{});
 }
